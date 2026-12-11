@@ -362,3 +362,82 @@ async def test_reset_state_is_safe(dut):
     await ClockCycles(dut.clk, 1)
     dut.rst_n.value = 1
     await ClockCycles(dut.clk, 4)
+
+
+@cocotb.test()
+async def test_power_up_gated(dut):
+    # before reset the controller registers hold random values; ena low or rst_n low must
+    # keep every word select off and every column program line high at the arrays
+    clock = Clock(dut.clk, 1, unit='us')
+    u = dut.user_project
+    macros = ((u.u_efuse_a, COLS[0]), (u.u_efuse_b, COLS[1]))
+    dut.ui_in.value = 0
+    dut.uio_in.value = 0
+    random.seed(33)
+
+    def scramble():
+        if GL:
+            return
+        for name, n in (('bit_sel_a', 16), ('bit_sel_b', 16), ('col_prog_n_a', COLS[0]),
+                        ('col_prog_n_b', COLS[1])):
+            v = random.randrange(1 << n)
+            if name.startswith('col'):
+                v &= (1 << n) - 2
+            getattr(u, name).value = v
+
+    def safe(why):
+        for m, n in macros:
+            assert m.BIT_SEL.value.is_resolvable and int(m.BIT_SEL.value) == 0, f'{why}: BIT_SEL {m.BIT_SEL.value}'
+            assert m.COL_PROG_N.value.is_resolvable and int(m.COL_PROG_N.value) == (1 << n) - 1, f'{why}: COL_PROG_N {m.COL_PROG_N.value}'
+
+    for ena, rst_n in ((0, 0), (1, 0), (0, 1)):
+        dut.ena.value = ena
+        dut.rst_n.value = rst_n
+        for _ in range(8):
+            await Timer(50, unit='ns')
+            scramble()
+            await Timer(50, unit='ns')
+            safe(f'ena {ena} rst_n {rst_n}')
+    cocotb.start_soon(clock.start())
+    dut.ena.value = 0
+    dut.rst_n.value = 1
+    dut.uio_in.value = uio(0, key=ARM_KEY)
+    dut.ui_in.value = ui(addr=4, sel=1, prog=1)
+    for _ in range(20):
+        await FallingEdge(dut.clk)
+        safe('ena low, clocked, prog held')
+    dut.ui_in.value = 0
+    dut.uio_in.value = 0
+    dut.ena.value = 1
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 3)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 2)
+
+
+@cocotb.test()
+async def test_held_prog_at_reset(dut):
+    # a program pulse already set up on the inputs, prog held high through reset release,
+    # must not fire; only a fresh prog edge after prog has been low programs a fuse
+    w = await setup(dut)
+    await set_width(dut, DEFAULT_WIDTH)
+    n0 = len(w.pulses)
+    cases = [(blk, addr, col) for blk in (0, 1) for addr in (0, 2, 15) for col in range(COLS[blk])]
+    for blk, addr, col in cases:
+        dut.rst_n.value = 0
+        dut.uio_in.value = uio(col, blk=blk, key=ARM_KEY)
+        dut.ui_in.value = ui(addr=addr, sel=1, prog=1)
+        await ClockCycles(dut.clk, 3)
+        dut.rst_n.value = 1
+        for _ in range(200):
+            await FallingEdge(dut.clk)
+            assert not pulsing(dut), f'block {blk} word {addr} bit {col}: held prog pulsed'
+    assert len(w.pulses) == n0, f'held prog pulsed: {w.pulses[n0:]}'
+    # release prog, then a fresh edge programs as usual
+    dut.ui_in.value = ui(addr=2, sel=1)
+    await ClockCycles(dut.clk, 4)
+    dut.ui_in.value = 0
+    dut.uio_in.value = 0
+    await ClockCycles(dut.clk, 4)
+    assert await program_bit(dut, 1, 2, 0) == 1
+    assert w.pulses[n0:] == [(1, 2, 0, 64)], f'{w.pulses[n0:]}'

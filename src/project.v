@@ -30,6 +30,12 @@
  * a COL_PROG_N bit is only low while the pulse state is active. Exactly one fuse is
  * programmed per pulse. The word select is driven at least one clock before the
  * pulse and held until one clock after it, and dropping the key ends a pulse.
+ *
+ * The word select and column program lines reach the arrays through gates on ena and
+ * rst_n, so random register states at power-up, before reset, cannot drive a fuse. After
+ * reset a pulse needs the synchronised prog to have been seen low first (three clocks
+ * after reset, when the synchroniser holds real input), so a prog held high through reset
+ * release cannot start a pulse.
  */
 
 `default_nettype none
@@ -70,6 +76,8 @@ module tt_um_pcider_efuse_experiment_b (
   reg [1:0] state;
   reg [14:0] cnt;
   reg prog_q;
+  reg [1:0] arm_cnt;
+  reg prog_seen_low;
 
   wire [1:0] out_a;
   wire [1:0] out_b;
@@ -80,8 +88,8 @@ module tt_um_pcider_efuse_experiment_b (
 
   // a pulse needs the key, a new prog edge, no read and no cfg, a valid bit of the
   // chosen block, and that block's word select already driven for this word
-  wire start = idle && prog && !prog_q && armed && sel && !preset && !sense && !cfg && col_ok
-      && bit_sel == onehot;
+  wire start = idle && prog_seen_low && prog && !prog_q && armed && sel && !preset && !sense
+      && !cfg && col_ok && bit_sel == onehot;
   wire [3:0] wexp = width == 4'd0 ? 4'd0 : width - 4'd1;
   wire last = cnt == (15'd1 << wexp) - 15'd1;
 
@@ -104,12 +112,18 @@ module tt_um_pcider_efuse_experiment_b (
       state <= IDLE;
       cnt <= 15'd0;
       prog_q <= 1'b0;
+      arm_cnt <= 2'd0;
+      prog_seen_low <= 1'b0;
     end else begin
       ui_m <= ui_in;
       ui_s <= ui_m;
       uio_m <= uio_in;
       uio_s <= uio_m;
       prog_q <= prog;
+      if (arm_cnt != 2'd3)
+        arm_cnt <= arm_cnt + 2'd1;
+      else if (!prog)
+        prog_seen_low <= 1'b1;
       preset_n_a <= ~(preset & ~prog & idle & ~blk);
       preset_n_b <= ~(preset & ~prog & idle & blk);
       sense_a <= sense & ~prog & idle & ~blk;
@@ -155,17 +169,23 @@ module tt_um_pcider_efuse_experiment_b (
     end
   end
 
+  wire live = ena & rst_n;
+  wire [15:0] bit_sel_a_g = bit_sel_a & {16{live}};
+  wire [15:0] bit_sel_b_g = bit_sel_b & {16{live}};
+  wire [1:0] col_prog_n_a_g = col_prog_n_a | {2{~live}};
+  wire [1:0] col_prog_n_b_g = col_prog_n_b | {2{~live}};
+
   efuse_x5_16x2 u_efuse_a (
-      .BIT_SEL(bit_sel_a),
-      .COL_PROG_N(col_prog_n_a),
+      .BIT_SEL(bit_sel_a_g),
+      .COL_PROG_N(col_prog_n_a_g),
       .PRESET_N(preset_n_a),
       .SENSE(sense_a),
       .OUT(out_a)
   );
 
   efuse_x1p5_16x2 u_efuse_b (
-      .BIT_SEL(bit_sel_b),
-      .COL_PROG_N(col_prog_n_b),
+      .BIT_SEL(bit_sel_b_g),
+      .COL_PROG_N(col_prog_n_b_g),
       .PRESET_N(preset_n_b),
       .SENSE(sense_b),
       .OUT(out_b)
@@ -176,7 +196,5 @@ module tt_um_pcider_efuse_experiment_b (
   assign uo_out = {state == PULSE, armed, cfg ? {2'b00, width} : {rd, out_sel}};
   assign uio_out = 8'd0;
   assign uio_oe = 8'd0;
-
-  wire _unused = &{ena, 1'b0};
 
 endmodule

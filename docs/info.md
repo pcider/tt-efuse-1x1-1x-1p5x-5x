@@ -41,7 +41,7 @@ selected, every programming PMOS off, precharge off. A pulse needs an arm key on
 | `ui[4]` | `sel` | drive the one-hot word select for `addr` in the chosen block |
 | `ui[5]` | `preset` | precharge the chosen block's sense amplifiers (`PRESET_N` low) |
 | `ui[6]` | `sense` | enable the chosen block's sense amplifiers |
-| `ui[7]` | `prog` | a rising edge starts one programming pulse, only when armed |
+| `ui[7]` | `prog` | a rising edge starts one programming pulse, only when armed; after reset prog must be low once first |
 | `uio[1:0]` | `bit` | bit (column) to blow: 0 or 1; 2 and 3 blow nothing |
 | `uio[2]` | `cfg` | write `ui[3:0]` to the pulse code and show the code on `uo[3:0]` |
 | `uio[3]` | `block` | 0 = block A (5x), 1 = block B (1.5x) |
