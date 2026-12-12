@@ -441,3 +441,67 @@ async def test_held_prog_at_reset(dut):
     await ClockCycles(dut.clk, 4)
     assert await program_bit(dut, 1, 2, 0) == 1
     assert w.pulses[n0:] == [(1, 2, 0, 64)], f'{w.pulses[n0:]}'
+
+
+SIG = 0xA5C3
+# sig first, and settled before the rest: a random signature turns the gates off
+FLOPS = ['sig', 'ui_m', 'ui_s', 'uio_m', 'uio_s', 'bit_sel_a', 'bit_sel_b', 'col_prog_n_a', 'col_prog_n_b',
+         'preset_n_a', 'preset_n_b', 'sense_a', 'sense_b', 'rd', 'width', 'state', 'cnt', 'prog_q',
+         'arm_cnt', 'prog_seen_low']
+
+
+@cocotb.test(skip=GL)
+async def test_random_power_up(dut):
+    # a TT tile powers up with random flops and ena high, and rst_n is often high too:
+    # over 256 random power-ups (clock stopped, then running, inputs random or holding a
+    # program command) nothing may reach the arrays before the first reset
+    u = dut.user_project
+    macros = ((u.u_efuse_a, COLS[0]), (u.u_efuse_b, COLS[1]))
+    clock = Clock(dut.clk, 1, unit='us')
+    rng = random.Random(2612)
+
+    def quiet(why):
+        for m, n in macros:
+            assert int(m.BIT_SEL.value) == 0, f'{why}: BIT_SEL {m.BIT_SEL.value}'
+            assert int(m.COL_PROG_N.value) == (1 << n) - 1, f'{why}: COL_PROG_N {m.COL_PROG_N.value}'
+            assert int(m.PRESET_N.value) == 1 and int(m.SENSE.value) == 0, f'{why}: preset/sense driven'
+
+    for seed in range(256):
+        dut.ena.value = 1
+        dut.rst_n.value = 1
+        if rng.randrange(2):
+            dut.ui_in.value = ui(addr=rng.randrange(16), sel=1, prog=1)
+            dut.uio_in.value = uio(rng.randrange(4), blk=rng.randrange(2), key=ARM_KEY)
+        else:
+            dut.ui_in.value = rng.randrange(256)
+            dut.uio_in.value = rng.randrange(256)
+        for name in FLOPS:
+            h = getattr(u, name)
+            v = rng.randrange(1 << len(h))
+            while name == 'sig' and v == SIG:
+                v = rng.randrange(1 << 16)
+            h.value = v
+            if name == 'sig':
+                await Timer(1, unit='ns')
+        await Timer(200, unit='ns')
+        quiet(f'seed {seed}, no clock')
+        clock.start()
+        for c in range(rng.choice([50, 600, 2000])):
+            await FallingEdge(dut.clk)
+            quiet(f'seed {seed}, clock cycle {c}')
+        clock.stop()
+        await Timer(1, unit='us')
+    # the first reset makes the tile usable
+    dut.ui_in.value = 0
+    dut.uio_in.value = 0
+    dut.rst_n.value = 0
+    await Timer(5, unit='us')
+    dut.rst_n.value = 1
+    clock.start()
+    await ClockCycles(dut.clk, 4)
+    w = Watch(dut)
+    await set_width(dut, DEFAULT_WIDTH)
+    assert await program_bit(dut, 1, 6, 1) == 1
+    assert w.pulses == [(1, 6, 1, 64)], f'{w.pulses}'
+    assert await read_word(dut, 6, 1) & 2
+    clock.stop()

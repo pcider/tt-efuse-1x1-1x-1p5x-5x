@@ -31,11 +31,15 @@
  * programmed per pulse. The word select is driven at least one clock before the
  * pulse and held until one clock after it, and dropping the key ends a pulse.
  *
- * The word select and column program lines reach the arrays through gates on ena and
- * rst_n, so random register states at power-up, before reset, cannot drive a fuse. After
- * reset a pulse needs the synchronised prog to have been seen low first (three clocks
- * after reset, when the synchroniser holds real input), so a prog held high through reset
- * release cannot start a pulse.
+ * Every array control (word select, column program lines, preset, sense) reaches the
+ * arrays through gates on ena, rst_n and a 16-bit signature register that only reset loads
+ * with SIG. A TT tile is power-gated and powers up with random flops and ena high, often
+ * with rst_n high too; a random signature matches SIG with a chance of 1 in 65536, so until
+ * the first reset no register state can drive a fuse. The column program lines are also
+ * gated with the pulse state and cleared every clock outside it. After reset a pulse
+ * needs the synchronised prog to have been seen low first (three clocks after reset, when
+ * the synchroniser holds real input), so a prog held high through reset release cannot
+ * start a pulse.
  */
 
 `default_nettype none
@@ -52,6 +56,7 @@ module tt_um_pcider_efuse_experiment_b (
 );
 
   localparam [3:0] ARM_KEY = 4'b1010;
+  localparam [15:0] SIG = 16'hA5C3;
   localparam [1:0] IDLE = 2'd0, PULSE = 2'd1, HOLD = 2'd2, DONE = 2'd3;
 
   reg [7:0] ui_m, ui_s, uio_m, uio_s;
@@ -78,6 +83,7 @@ module tt_um_pcider_efuse_experiment_b (
   reg prog_q;
   reg [1:0] arm_cnt;
   reg prog_seen_low;
+  (* keep *) reg [15:0] sig;
 
   wire [1:0] out_a;
   wire [1:0] out_b;
@@ -114,6 +120,7 @@ module tt_um_pcider_efuse_experiment_b (
       prog_q <= 1'b0;
       arm_cnt <= 2'd0;
       prog_seen_low <= 1'b0;
+      sig <= SIG;
     end else begin
       ui_m <= ui_in;
       ui_s <= ui_m;
@@ -169,25 +176,26 @@ module tt_um_pcider_efuse_experiment_b (
     end
   end
 
-  wire live = ena & rst_n;
+  wire live = ena & rst_n & (sig == SIG);
+  wire prog_live = live & (state == PULSE);
   wire [15:0] bit_sel_a_g = bit_sel_a & {16{live}};
   wire [15:0] bit_sel_b_g = bit_sel_b & {16{live}};
-  wire [1:0] col_prog_n_a_g = col_prog_n_a | {2{~live}};
-  wire [1:0] col_prog_n_b_g = col_prog_n_b | {2{~live}};
+  wire [1:0] col_prog_n_a_g = col_prog_n_a | {2{~prog_live}};
+  wire [1:0] col_prog_n_b_g = col_prog_n_b | {2{~prog_live}};
 
   efuse_x5_16x2 u_efuse_a (
       .BIT_SEL(bit_sel_a_g),
       .COL_PROG_N(col_prog_n_a_g),
-      .PRESET_N(preset_n_a),
-      .SENSE(sense_a),
+      .PRESET_N(preset_n_a | ~live),
+      .SENSE(sense_a & live),
       .OUT(out_a)
   );
 
   efuse_x1p5_16x2 u_efuse_b (
       .BIT_SEL(bit_sel_b_g),
       .COL_PROG_N(col_prog_n_b_g),
-      .PRESET_N(preset_n_b),
-      .SENSE(sense_b),
+      .PRESET_N(preset_n_b | ~live),
+      .SENSE(sense_b & live),
       .OUT(out_b)
   );
 

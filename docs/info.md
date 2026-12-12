@@ -33,6 +33,14 @@ pulse state is active (`uo[7]` high). Reset puts both arrays in a safe idle stat
 selected, every programming PMOS off, precharge off. A pulse needs an arm key on
 `uio[7:4]` and blows exactly one fuse of one block; the other block has no word selected.
 
+Every array control also passes a gate on `ena`, `rst_n` and a 16-bit signature register that
+only reset loads. A TT tile is power-gated: selecting it powers it up with random flops and
+`ena` high, often with `rst_n` high too. A random signature matches with a chance of 1 in
+65536, so nothing reaches the arrays until the first reset. **Hold `rst_n` low before
+selecting the project** (`tt.reset_project(True)`, then `enable()`) and release it once the
+clock runs; `ef.start()` does this. A `prog` held high through reset release does not count
+as an edge: it has to go low first.
+
 ### Pinout
 
 | Pin | Name | Function |

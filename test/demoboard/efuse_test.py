@@ -62,12 +62,16 @@ def start(chip, hz=1000000):
     global tt, chip_id, clock_hz
     tt = DemoBoard.get()
     tt.mode = RPMode.ASIC_RP_CONTROL
+    # hold rst_n low while the tile powers up: a TT tile powers up with random flops and
+    # ena high, and only reset loads the signature that lets anything reach the arrays.
+    # enable() may toggle reset on the first load, so assert it again afterwards
+    tt.reset_project(True)
     getattr(tt.shuttle, PROJECT).enable()
+    tt.reset_project(True)
     tt.uio_oe_pico.value = 0xff
     tt.ui_in.value = 0
     tt.uio_in.value = uio()
     tt.clock_project_PWM(hz)
-    tt.reset_project(True)
     time.sleep_ms(1)
     tt.reset_project(False)
     time.sleep_ms(1)
